@@ -2235,3 +2235,102 @@ test('F5: hard NATIVE_TURN_TIMEOUT after >2KB prose preserves partial text and r
   assert.equal(stallResult.stopReason, 'stop');
   assert.equal(stallResult.content.filter((b) => b.type === 'text').map((b) => b.text).join(''), prose);
 });
+
+test('pi-gemini-app automatically recovers once from verified EMPTY_NATIVE_RESPONSE (thoughts_only / no_text) and surfaces reason when exhausted', async () => {
+  const model = { id: 'gemini-neon', provider: 'gemini-app', api: 'gemini-app-api' };
+  const context = { messages: [{ role: 'user', content: 'Analyze the issue', timestamp: 1 }] };
+
+  const buildThoughtsOnlyFrame = () => {
+    const modelFields = Buffer.concat([
+      m(1, Buffer.from('resp_thoughts_only')),
+      m(12, m(1, Buffer.from('Internal reasoning without visible answer'))),
+    ]);
+    return m(
+      1003,
+      m(
+        1,
+        Buffer.concat([
+          m(1, modelFields),
+          v(41, 3),
+          v(42, 2),
+          v(9, 1),
+          m(30, Buffer.from('Used 4 Neon High model')),
+        ]),
+      ),
+    );
+  };
+
+  // 1. Single verified thoughts_only empty response recovers automatically on attempt 2.
+  let recoverAttempts = 0;
+  const recoverHandler = createGeminiStreamHandler({
+    createAssistantMessageEventStream: () => new MockEventStream(),
+    ...systemHelpers,
+    openTurn: () => {
+      recoverAttempts++;
+      if (recoverAttempts === 1) {
+        return {
+          events: (async function* () {
+            yield { type: 'frame', bytes: buildThoughtsOnlyFrame() };
+            yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+          })(),
+          cancel() {},
+        };
+      }
+      return {
+        events: (async function* () {
+          yield { type: 'frame', bytes: buildNativeFrame('Recovered after thoughts_only empty turn', { complete: true }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+        cancel() {},
+      };
+    },
+  });
+  const recovered = await recoverHandler.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  assert.equal(recoverAttempts, 2);
+  assert.equal(recovered.stopReason, 'stop');
+  assert.equal(recovered.content[0].text, 'Recovered after thoughts_only empty turn');
+
+  // 2. Two consecutive verified thoughts_only responses stop after bounded retry (2 attempts) and surface emptyResponseReason.
+  let exhaustedAttempts = 0;
+  const exhaustedHandler = createGeminiStreamHandler({
+    createAssistantMessageEventStream: () => new MockEventStream(),
+    ...systemHelpers,
+    openTurn: () => {
+      exhaustedAttempts++;
+      return {
+        events: (async function* () {
+          yield { type: 'frame', bytes: buildThoughtsOnlyFrame() };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+        cancel() {},
+      };
+    },
+  });
+  const exhausted = await exhaustedHandler.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  assert.equal(exhaustedAttempts, 2);
+  assert.equal(exhausted.stopReason, 'error');
+  assert.match(exhausted.errorMessage, /\[EMPTY_NATIVE_RESPONSE\] \(thoughts_only\)/);
+
+  // 3. Quota / rate-limit errors surface underlying code and /gemini-quota hint without retrying.
+  const { protocolError } = await import('../src/tool-protocol.mjs');
+  for (const [errCode, expectedPattern] of [
+    ['NATIVE_QUOTA_EXHAUSTED', /quota exhausted.*\[NATIVE_QUOTA_EXHAUSTED\].*\/gemini-quota/i],
+    ['NATIVE_RATE_LIMITED', /quota or rate limit reached.*\[NATIVE_RATE_LIMITED\].*\/gemini-quota/i],
+  ]) {
+    let attempts = 0;
+    const quotaHandler = createGeminiStreamHandler({
+      createAssistantMessageEventStream: () => new MockEventStream(),
+      ...systemHelpers,
+      NativeDirectProvider: class {
+        async runTurn() {
+          attempts++;
+          throw protocolError(errCode, 429);
+        }
+      },
+    });
+    const res = await quotaHandler.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+    assert.equal(attempts, 1);
+    assert.equal(res.stopReason, 'error');
+    assert.match(res.errorMessage, expectedPattern);
+  }
+});

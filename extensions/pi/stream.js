@@ -11,6 +11,7 @@ const PREFIX_BYTES = 2048;
 
 const ALLOWED_RECOVERY_KINDS = new Set([
   'transport',
+  'empty_response',
   'tool_protocol',
   'structured_output',
   'incomplete_response',
@@ -24,34 +25,39 @@ const GENERIC_PROTOCOL_MESSAGES = new Set([
 
 function formatFriendlyError(error, isAborted, modelId) {
   if (isAborted) return 'Request was aborted';
+  const upstreamMessage = extractSafeUpstreamMessage(error, { singleLine: true }) ?? '';
+  const code = typeof error?.code === 'string' && error.code.length > 0 ? error.code : '';
   if (
     error?.status === 429 ||
-    error?.code === 'NATIVE_RATE_LIMITED' ||
-    error?.code === 'NATIVE_QUOTA_EXHAUSTED' ||
-    error?.code === 'NATIVE_QUOTA_INSUFFICIENT'
+    code === 'NATIVE_RATE_LIMITED' ||
+    code === 'NATIVE_QUOTA_EXHAUSTED' ||
+    code === 'NATIVE_QUOTA_INSUFFICIENT'
   ) {
-    return 'Google Gemini quota exhausted for this account. Please wait for your usage window to reset or try gemini-hydrogen.';
+    const codeTag = code ? ` [${code}]` : '';
+    const detail = upstreamMessage ? ` — ${upstreamMessage}` : '';
+    if (code === 'NATIVE_RATE_LIMITED') {
+      return `Google Gemini quota or rate limit reached for this account${codeTag}${detail}. Run /gemini-quota to check reset time, wait for your usage window to reset, or try gemini-hydrogen.`;
+    }
+    return `Google Gemini quota exhausted for this account${codeTag}${detail}. Run /gemini-quota to check reset time, wait for your usage window to reset, or try gemini-hydrogen.`;
   }
   if (
     error?.status === 413 ||
-    error?.code === 'PROMPT_TOO_LARGE' ||
-    error?.code === 'REQUEST_TOO_LARGE'
+    code === 'PROMPT_TOO_LARGE' ||
+    code === 'REQUEST_TOO_LARGE'
   ) {
     return '413 request_too_large: Prompt exceeds the context window.';
   }
   if (
     error?.status === 401 ||
     error?.status === 403 ||
-    error?.code === 'NATIVE_PERMISSION_OR_AUTH' ||
-    error?.code === 'ACCOUNT_LOGIN_REQUIRED' ||
-    error?.code === 'OAUTH_REFRESH_FAILED' ||
-    error?.code === 'INVALID_TOKEN' ||
-    error?.code === 'NATIVE_CREDENTIAL_REQUIRED'
+    code === 'NATIVE_PERMISSION_OR_AUTH' ||
+    code === 'ACCOUNT_LOGIN_REQUIRED' ||
+    code === 'OAUTH_REFRESH_FAILED' ||
+    code === 'INVALID_TOKEN' ||
+    code === 'NATIVE_CREDENTIAL_REQUIRED'
   ) {
-    return `Google Gemini authentication expired or permission denied${error?.code ? ` (${error.code})` : ''}. Please run /login gemini-app to sign in again.`;
+    return `Google Gemini authentication expired or permission denied${code ? ` (${code})` : ''}. Please run /login gemini-app to sign in again.`;
   }
-  const upstreamMessage = extractSafeUpstreamMessage(error, { singleLine: true }) ?? '';
-  const code = typeof error?.code === 'string' && error.code.length > 0 ? error.code : '';
   if (code === 'NATIVE_PRECONDITION_REQUIRED') {
     if (/terms of service|tos_not_accepted/i.test(upstreamMessage)) {
       return `Google Gemini Terms of Service not accepted [NATIVE_PRECONDITION_REQUIRED]: ${upstreamMessage} — Accept Terms of Service at https://gemini.google.com or run /login gemini-app again.`;
@@ -64,15 +70,19 @@ function formatFriendlyError(error, isAborted, modelId) {
   if (code === 'MODEL_DOWNGRADE_REJECTED') {
     return `Requested model (${modelId || 'selected model'}) was downgraded or is unavailable for this account [MODEL_DOWNGRADE_REJECTED]. Try gemini-hydrogen, or switch to gemini-auto on Free accounts.`;
   }
+  const emptyReason =
+    code === 'EMPTY_NATIVE_RESPONSE' && typeof error?.nativeEvidence?.emptyResponseReason === 'string'
+      ? ` (${error.nativeEvidence.emptyResponseReason})`
+      : '';
   const param = typeof error?.param === 'string' && error.param.length > 0 ? ` (param: ${error.param})` : '';
   const message = typeof error?.message === 'string' && error.message.length > 0 ? error.message : '';
   if (code && (!message || GENERIC_PROTOCOL_MESSAGES.has(message))) {
-    return `${message ? `${message}: ` : ''}[${code}]${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+    return `${message ? `${message}: ` : ''}[${code}]${emptyReason}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
   }
   if (code && !message.includes(code)) {
-    return `[${code}] ${message}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+    return `[${code}]${emptyReason} ${message}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
   }
-  return message ? `${message}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}` : code || 'Unknown error';
+  return message ? `${message}${emptyReason}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}` : code || 'Unknown error';
 }
 
 function hasTrailingHighSurrogate(str) {
