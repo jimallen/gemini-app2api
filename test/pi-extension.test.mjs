@@ -2334,3 +2334,55 @@ test('pi-gemini-app automatically recovers once from verified EMPTY_NATIVE_RESPO
     assert.match(res.errorMessage, expectedPattern);
   }
 });
+
+test('pi-gemini-app formats transient transport and incomplete errors with Pi-retryable phrasing and rstCode', async () => {
+  const { protocolError } = await import('../src/tool-protocol.mjs');
+  const model = { id: 'gemini-neon', provider: 'gemini-app', api: 'gemini-app-api' };
+  const context = { messages: [{ role: 'user', content: 'Check transport', timestamp: 1 }] };
+
+  // 1. Two consecutive NATIVE_STREAM_RESETs exhaust in-process retry and surface rstCode + Pi-retryable phrasing.
+  let resetAttempts = 0;
+  const resetHandler = createGeminiStreamHandler({
+    createAssistantMessageEventStream: () => new MockEventStream(),
+    ...systemHelpers,
+    openTurn: () => {
+      resetAttempts++;
+      return {
+        events: (async function* () {
+          throw Object.assign(new Error('peer reset'), { code: 'NATIVE_STREAM_RESET', status: 502 });
+        })(),
+        getSafeStatus: () => ({ httpStatus: 200, grpcStatus: null, http2ResetCode: 2, ended: false, receivedBytes: 0, requestBytes: 64 }),
+        cancel() {},
+      };
+    },
+  });
+  const resetRes = await resetHandler.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  assert.equal(resetAttempts, 2);
+  assert.equal(resetRes.stopReason, 'error');
+  assert.match(resetRes.errorMessage, /http\/?2 stream failed/i);
+  assert.match(resetRes.errorMessage, /connection to the provider was reset/i);
+  assert.match(resetRes.errorMessage, /\[NATIVE_STREAM_RESET\] \(rstCode: 2\)/);
+
+  // 2. Other transient transport and incomplete codes format with Pi-retryable phrasing and exact error code.
+  const cases = [
+    ['NATIVE_STREAM_CLOSED_EARLY', 502, /stream was interrupted.*\[NATIVE_STREAM_CLOSED_EARLY\]/i],
+    ['NATIVE_STREAM_FAILED', 502, /stream was interrupted.*\[NATIVE_STREAM_FAILED\]/i],
+    ['NATIVE_CONNECTION_FAILED', 502, /network error.*\[NATIVE_CONNECTION_FAILED\]/i],
+    ['NATIVE_UPSTREAM_UNAVAILABLE', 503, /service is temporarily unavailable.*\[NATIVE_UPSTREAM_UNAVAILABLE\]/i],
+    ['INCOMPLETE_NATIVE_RESPONSE', 502, /ended the response before it was complete.*\[INCOMPLETE_NATIVE_RESPONSE\]/i],
+  ];
+  for (const [code, status, pattern] of cases) {
+    const handler = createGeminiStreamHandler({
+      createAssistantMessageEventStream: () => new MockEventStream(),
+      ...systemHelpers,
+      NativeDirectProvider: class {
+        async runTurn() {
+          throw protocolError(code, status);
+        }
+      },
+    });
+    const res = await handler.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+    assert.equal(res.stopReason, 'error');
+    assert.match(res.errorMessage, pattern);
+  }
+});

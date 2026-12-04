@@ -70,6 +70,23 @@ function formatFriendlyError(error, isAborted, modelId) {
   if (code === 'MODEL_DOWNGRADE_REJECTED') {
     return `Requested model (${modelId || 'selected model'}) was downgraded or is unavailable for this account [MODEL_DOWNGRADE_REJECTED]. Try gemini-hydrogen, or switch to gemini-auto on Free accounts.`;
   }
+  if (code === 'NATIVE_STREAM_RESET') {
+    const rstCode = error?.nativeEvidence?.http2ResetCode;
+    const rstTag = Number.isSafeInteger(rstCode) ? ` (rstCode: ${rstCode})` : '';
+    return `Upstream HTTP/2 stream failed: connection to the provider was reset [NATIVE_STREAM_RESET]${rstTag}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+  }
+  if (code === 'NATIVE_STREAM_CLOSED_EARLY' || code === 'NATIVE_STREAM_FAILED') {
+    return `Upstream HTTP/2 stream was interrupted [${code}]${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+  }
+  if (code === 'NATIVE_CONNECTION_FAILED') {
+    return `Upstream network error: connection failed [NATIVE_CONNECTION_FAILED]${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+  }
+  if (code === 'NATIVE_UPSTREAM_UNAVAILABLE') {
+    return `Upstream service is temporarily unavailable [NATIVE_UPSTREAM_UNAVAILABLE]${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+  }
+  if (code === 'INCOMPLETE_NATIVE_RESPONSE') {
+    return `The provider ended the response before it was complete [INCOMPLETE_NATIVE_RESPONSE]${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+  }
   const emptyReason =
     code === 'EMPTY_NATIVE_RESPONSE' && typeof error?.nativeEvidence?.emptyResponseReason === 'string'
       ? ` (${error.nativeEvidence.emptyResponseReason})`
