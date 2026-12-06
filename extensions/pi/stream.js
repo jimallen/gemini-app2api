@@ -91,15 +91,21 @@ function formatFriendlyError(error, isAborted, modelId) {
     code === 'EMPTY_NATIVE_RESPONSE' && typeof error?.nativeEvidence?.emptyResponseReason === 'string'
       ? ` (${error.nativeEvidence.emptyResponseReason})`
       : '';
+  const rawToolReason = error?.toolProtocolReason ?? error?.nativeEvidence?.toolProtocolReason;
+  const toolReason =
+    TOOL_ERRORS.has(code) && typeof rawToolReason === 'string' && rawToolReason.length > 0
+      ? ` (${rawToolReason})`
+      : '';
+  const reasonTag = emptyReason || toolReason;
   const param = typeof error?.param === 'string' && error.param.length > 0 ? ` (param: ${error.param})` : '';
   const message = typeof error?.message === 'string' && error.message.length > 0 ? error.message : '';
   if (code && (!message || GENERIC_PROTOCOL_MESSAGES.has(message))) {
-    return `${message ? `${message}: ` : ''}[${code}]${emptyReason}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+    return `${message ? `${message}: ` : ''}[${code}]${reasonTag}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
   }
   if (code && !message.includes(code)) {
-    return `[${code}]${emptyReason} ${message}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
+    return `[${code}]${reasonTag} ${message}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}`;
   }
-  return message ? `${message}${emptyReason}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}` : code || 'Unknown error';
+  return message ? `${message}${reasonTag}${param}${upstreamMessage ? ` — ${upstreamMessage}` : ''}` : code || 'Unknown error';
 }
 
 function hasTrailingHighSurrogate(str) {

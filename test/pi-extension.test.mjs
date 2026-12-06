@@ -2386,3 +2386,45 @@ test('pi-gemini-app formats transient transport and incomplete errors with Pi-re
     assert.match(res.errorMessage, pattern);
   }
 });
+
+test('pi-gemini-app surfaces toolProtocolReason on exhausted INVALID_TOOL_JSON and guides smaller calls on recovery', async () => {
+  const { toolRecoveryInstruction } = await import('../src/gateway/automatic-recovery.mjs');
+  for (const reason of ['invalid_escape', 'unexpected_token_after_string', 'raw_newline_in_string', 'unterminated_json']) {
+    const hint = toolRecoveryInstruction('INVALID_TOOL_JSON', reason);
+    assert.match(hint, new RegExp(reason));
+    assert.match(hint, /split large/i);
+  }
+  assert.match(toolRecoveryInstruction('INVALID_TOOL_JSON'), /split large/i);
+
+  const model = { id: 'gemini-neon', provider: 'gemini-app', api: 'gemini-app-api' };
+  const context = {
+    messages: [{ role: 'user', content: 'Edit regex in script', timestamp: 1 }],
+    tools: [{ name: 'edit', description: 'Edit file', parameters: { type: 'object', properties: { path: { type: 'string' }, text: { type: 'string' } }, required: ['path', 'text'] } }],
+  };
+
+  let attempts = 0;
+  const seenPrompts = [];
+  const badEscapeCall = '```tool_call\n{"name":"edit","arguments":{"path":"a.py","text":"r\\"\\S+\\""}}\n```\n';
+  const handler = createGeminiStreamHandler({
+    createAssistantMessageEventStream: () => new MockEventStream(),
+    ...systemHelpers,
+    openTurn: (_token, opts) => {
+      attempts++;
+      seenPrompts.push(opts.messages[0].content);
+      return {
+        events: (async function* () {
+          yield { type: 'frame', bytes: buildNativeFrame(badEscapeCall, { complete: true }) };
+          yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+        })(),
+        cancel() {},
+      };
+    },
+  });
+
+  const res = await handler.streamSimple(model, context, { apiKey: 'fixture-token' }).result();
+  assert.equal(attempts, 3);
+  assert.equal(res.stopReason, 'error');
+  assert.match(res.errorMessage, /\[INVALID_TOOL_JSON\] \(invalid_escape\)/);
+  assert.match(seenPrompts[1], /invalid_escape/);
+  assert.match(seenPrompts[1], /split large/i);
+});
